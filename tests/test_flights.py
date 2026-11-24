@@ -115,9 +115,8 @@ def test_preview_nao_chama_api():
     r = post("/api/flights/preview")
     assert r.status_code == 200
     j = r.json()
-    assert j["count"] > 0
-    assert next(f for f in j["flights"] if f["flight"] == "AZU2002") == {"flight": "AZU2002", "dep": "SBKP", "arr": "SBEG", "std": "2026-12-01T00:00:00Z",
-                               "sta": "2026-12-01T03:40:00Z", "aircraft": None}
+    # a malha de teste não passa por Salvador nem Belém: todos os voos são ignorados
+    assert j["count"] == 0 and j["flights"] == [] and j["ignored"] > 0
 
 
 def test_preview_arquivo_invalido():
@@ -170,16 +169,18 @@ def hourly(start, rain_at):
 
 
 def test_impacto_market_constraints(monkeypatch):
-    """Horario do voo +-1h em todos os dias da previsao (datas da malha ignoradas).
-    BEL: chuva forte 21h do dia 03 -> AZU4787 Dep 20:40 (hora seguinte). Chuva 19h do dia 05 -> 1h antes.
-    Chuva 23h do dia 06 -> fora (2h depois). SSA: pista molhada 02h do dia 02 -> AZU4372 Arv 02:10."""
+    """Só o horário do voo conta (datas da malha ignoradas). Sem a API de NOTAMs não dá para saber se a pista que
+    opera com chuva está aberta: voo com chuva (>= 2,6 mm/h) na hora do voo vira VERIFICAR.
+    BEL: chuva forte 20h do dia 03 -> AZU4787 Dep 20:40; a de 21h (1h depois) e a chuva leve do dia 05 não contam.
+    SSA: 3,5 mm/h às 02h do dia 02 -> AZU4372 Arv 02:10."""
+    monkeypatch.delenv("NOTAM_API_URL", raising=False)
     calls = []
 
     async def fake_fetch(location, fields):
         calls.append(location)
         if location == app_module.BELEM:
-            return hourly("2026-12-01T00:00:00Z", {"2026-12-03T21:00:00Z": 12, "2026-12-05T19:00:00Z": 2.8,
-                                                   "2026-12-06T23:00:00Z": 12})
+            return hourly("2026-12-01T00:00:00Z", {"2026-12-03T20:00:00Z": 12, "2026-12-03T21:00:00Z": 12,
+                                                   "2026-12-05T20:00:00Z": 1.0})
         return hourly("2026-12-01T00:00:00Z", {"2026-12-02T02:00:00Z": 3.5})
     monkeypatch.setattr(app_module, "fetch_tomorrow_timelines", fake_fetch)
 
@@ -190,14 +191,12 @@ def test_impacto_market_constraints(monkeypatch):
     assert r.status_code == 200
     j = r.json()
     assert sorted(calls) == sorted([app_module.BELEM, app_module.SALVADOR]) and j["requests"] == 2
-    got = [(x["flight"], x["airport"], x["leg"], x["other"], x["time"], [t[1] for t in x["tags"]], x["hours"])
+    assert j["runway"]["status"] == "disabled"
+    got = [(x["status"], x["flight"], x["airport"], x["leg"], x["other"], x["time"], x["rain"]["intensity"])
            for x in j["impacted"]]
     assert got == [
-        ("AZU4372", "SBSV", "Arv", "SBKP", "2026-12-02T02:10:00Z", ["Chuva", "Possibilidade de pista molhada"],
-         ["2026-12-02T02:00:00Z"]),
-        ("AZU4787", "SBBE", "Dep", "SBCF", "2026-12-03T20:40:00Z", ["Chuva forte", "Possibilidade de pista molhada"],
-         ["2026-12-03T21:00:00Z"]),
-        ("AZU4787", "SBBE", "Dep", "SBCF", "2026-12-05T20:40:00Z", ["Chuva"], ["2026-12-05T19:00:00Z"]),
+        ("verificar", "AZU4372", "SBSV", "Arv", "SBKP", "2026-12-02T02:10:00Z", 3.5),
+        ("verificar", "AZU4787", "SBBE", "Dep", "SBCF", "2026-12-03T20:40:00Z", 12),
     ]
 
     again = client.post("/api/flights/impact", content=MARKET.encode(), headers={"x-filename": "mc.csv"}).json()

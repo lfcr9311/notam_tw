@@ -28,6 +28,15 @@ def _tags(tags: list[list[str]]) -> str:
     return " + ".join(t[1] for t in tags)
 
 
+STATUS_PT = {"sem_pista": "SEM PISTA", "atencao": "ATENÇÃO", "verificar": "VERIFICAR"}
+
+
+def _rain(r: dict | None) -> str:
+    if not r:
+        return "sem previsão"
+    return f"{_tags(r['tags']) or 'sem chuva'} ({r['intensity']:.1f} mm/h)".replace(".", ",")
+
+
 def _pct(v) -> str:
     return "-" if v is None else f"{round(v)} %"
 
@@ -41,9 +50,9 @@ class _Doc(FPDF):
 
 
 def build_pdf(*, impacted: list[dict], bases: list[dict], window: dict, filename: str,
-              generated: datetime | None = None) -> bytes:
+              generated: datetime | None = None, runway: dict | None = None) -> bytes:
     """impacted: impact.impacted(); bases: [{name, icao, hourly}] (hourly com "tags");
-    window: {"from", "to"} ISO UTC."""
+    window: {"from", "to"} ISO UTC; runway: app._runway() (pistas fechadas por NOTAM), opcional."""
     generated = generated or datetime.now(UTC)
     start, end = _dt(window["from"]), _dt(window["to"])
     pdf = _Doc(orientation="L", format="A4")
@@ -53,15 +62,17 @@ def build_pdf(*, impacted: list[dict], bases: list[dict], window: dict, filename
 
     pdf.set_font("helvetica", "B", 16)
     pdf.set_text_color(15, 23, 32)
-    pdf.cell(0, 9, "Voos impactados por chuva", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 9, "Voos sem pista operável (chuva x NOTAM)", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("helvetica", size=9)
     pdf.set_text_color(74, 85, 99)
     for line in (
         f"Período: {start:%d/%m/%Y %H:%M} a {end:%d/%m/%Y %H:%M} UTC (D+7 a D+15) · "
         f"bases: {', '.join(f'{b['name']} ({b['icao']})' for b in bases)}",
         f"Malha: {filename} · gerado em {generated:%d/%m/%Y %H:%M} UTC · horários em UTC",
-        "Critério: horário do voo (Dep = partida, Arv = chegada na base), 1h antes ou 1h depois, com chuva leve "
-        "(>= 0,5 mm/h), chuva (>= 2,6 mm/h), chuva forte (>= 10 mm/h) ou possibilidade de pista molhada (> 3 mm/h).",
+        "Regra: no horário do voo (Dep = partida, Arv = chegada na base), pista que não opera com chuva ("
+        + "; ".join(f"{b['icao']} {', '.join(b.get('dry_only', [])) or '-'}" for b in bases)
+        + ") só é utilizável sem chuva (< 2,6 mm/h). SEM PISTA = nenhuma pista utilizável (NOTAM + chuva); "
+        "ATENÇÃO = sem chuva, só sobra a pista que não opera com chuva.",
     ):
         pdf.multi_cell(0, 5, line, new_x="LMARGIN", new_y="NEXT")
 
@@ -82,19 +93,24 @@ def build_pdf(*, impacted: list[dict], bases: list[dict], window: dict, filename
                 style = FontFace(fill_color=RAIN_BG) if shade and shade[i] else None
                 t.row(r, style=style)
 
-    # 1. voos afetados
+    # 1. voos afetados pela regra de operação (chuva x pistas abertas por NOTAM, no horário do voo)
     title(f"Voos afetados ({len(impacted)})")
+    pdf.set_font("helvetica", size=9)
+    if runway and runway.get("status") != "ok":
+        pdf.multi_cell(0, 5, f"Atenção: {runway.get('message') or 'NOTAMs indisponíveis'} Voos com chuva no horário "
+                             "aparecem como VERIFICAR.", new_x="LMARGIN", new_y="NEXT")
+    for icao, err in sorted((runway or {}).get("errors", {}).items()):
+        pdf.multi_cell(0, 5, f"{icao}: sem dados de NOTAM ({err}).", new_x="LMARGIN", new_y="NEXT")
     if impacted:
-        table(["Data", "Horário", "Voo", "Base", "Dep / Arv", "Condições", "Chuva às", "Chance"],
-              [[_day(x["time"]), _hour(x["time"]), x["flight"], x["airport"],
-                f"{x['leg']} {'->' if x['leg'] == 'Dep' else '<-'} {x['other']}", _tags(x["tags"]),
-                ", ".join(_hour(h) for h in x["hours"]), _pct(x["precipitation_probability"])]
+        table(["Situação", "Data", "Horário", "Voo", "Base", "Dep / Arv", "Motivo", "Chuva no horário", "NOTAM"],
+              [[STATUS_PT[x["status"]], _day(x["time"]), _hour(x["time"]), x["flight"], x["airport"],
+                f"{x['leg']} {'->' if x['leg'] == 'Dep' else '<-'} {x['other']}", x["reason"],
+                _rain(x["rain"]), ", ".join(n["number"] for n in x["notams"]) or "-"]
                for x in impacted],
-              (22, 16, 20, 16, 30, 82, 30, 16),
-              [(x["rain_intensity"] or 0) >= 2.6 for x in impacted])
+              (24, 20, 14, 18, 14, 26, 82, 30, 22),
+              [x["status"] == "sem_pista" for x in impacted])
     else:
-        pdf.set_font("helvetica", size=9)
-        pdf.cell(0, 6, "Nenhum voo parte ou chega nas bases em horário com chuva ou pista molhada.",
+        pdf.cell(0, 6, "Nenhum voo sem pista operável no horário (chuva x pistas fechadas por NOTAM).",
                  new_x="LMARGIN", new_y="NEXT")
 
     # 2. condicoes previstas em cada base no periodo

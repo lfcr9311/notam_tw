@@ -13,8 +13,9 @@ from fastapi import Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 
 from extract import FIELDS, extract_forecast, parse_json
+import notams
 from flights import ScheduleError, build_payload
-from impact import conditions, impacted
+from impact import assess, conditions
 from report import build_pdf
 from sources import fetch_tomorrow_timelines
 
@@ -28,9 +29,10 @@ SALVADOR = '5fcbbe65608b03000882f151'
 BELEM = '5fcbbe65608b03000882f14c'
 
 # bases cadastradas: ID da location na Tomorrow.io -> nome no select + ICAO (cruza com os voos da malha)
+# runways: pistas da base; dry_only: as que NÃO operam com chuva (regra de operação em impact.assess)
 LOCATIONS = {
-    SALVADOR: {"name": "Salvador", "icao": "SBSV"},
-    BELEM: {"name": "Belém", "icao": "SBBE"},
+    SALVADOR: {"name": "Salvador", "icao": "SBSV", "runways": ["10/28", "17/35"], "dry_only": ["17/35"]},
+    BELEM: {"name": "Belém", "icao": "SBBE", "runways": ["07/25", "03/21"], "dry_only": ["03/21"]},
 }
 
 # previsão de 360h de cada base fica em memória por FORECAST_CACHE_MIN minutos (padrão 60):
@@ -50,8 +52,19 @@ async def get_forecast(location: str) -> tuple[dict, bool]:
     """(previsão extraída, veio do cache). Erros da Tomorrow.io viram HTTPException."""
     if cached(location):
         return _cache[location][1], True
+    data = extract_forecast(await _fetch(location))
+    for h in data["hourly"]:
+        h["tags"] = conditions(h)
+    data["location"].update(name=data["location"]["name"] or LOCATIONS[location]["name"],
+                            id=location, icao=LOCATIONS[location]["icao"])
+    _cache[location] = (time.time(), data)
+    return data, False
+
+
+async def _fetch(location: str) -> dict:
+    """Previsão real da Tomorrow.io (1 request do limite)."""
     try:
-        raw = await fetch_tomorrow_timelines(location, list(FIELDS.values()))
+        return await fetch_tomorrow_timelines(location, list(FIELDS.values()))
     except RuntimeError as e:  # chave da Tomorrow.io ausente
         log.error("Previsão: %s", e)
         raise HTTPException(500, "Serviço de previsão indisponível no momento.")
@@ -63,13 +76,6 @@ async def get_forecast(location: str) -> tuple[dict, bool]:
     except httpx.HTTPError as e:
         log.error("Tomorrow.io inacessível: %s", e)
         raise HTTPException(502, "Não foi possível obter a previsão. Tente novamente em alguns minutos.")
-    data = extract_forecast(raw)
-    for h in data["hourly"]:
-        h["tags"] = conditions(h)
-    data["location"].update(name=data["location"]["name"] or LOCATIONS[location]["name"],
-                            id=location, icao=LOCATIONS[location]["icao"])
-    _cache[location] = (time.time(), data)
-    return data, False
 
 
 @app.get("/")
@@ -131,23 +137,43 @@ async def _schedule(request: Request, filename: str) -> dict:
         raise HTTPException(400, str(e))
 
 
+def _only_bases(out: dict, selected: list[str]) -> dict:
+    """Mantém só os voos que partem ou chegam nas bases escolhidas; os demais voos da malha são ignorados."""
+    icaos = {LOCATIONS[b]["icao"] for b in selected}
+    keep = [i for i, f in enumerate(out["flights"]) if f["dep"] in icaos or f["arr"] in icaos]
+    return {**out, "flights": [out["flights"][i] for i in keep], "records": [out["records"][i] for i in keep],
+            "ignored": len(out["flights"]) - len(keep)}
+
+
+def _selected(location: str | None) -> list[str]:
+    """Bases escolhidas: a informada, ou todas quando não vier nenhuma."""
+    if location is None:
+        return list(LOCATIONS)
+    if location not in LOCATIONS:
+        raise HTTPException(400, "Base não cadastrada.")
+    return [location]
+
+
 @app.post("/api/flights/preview")
-async def flights_preview(request: Request, x_filename: str = Header("malha.xlsx")):
-    """Prévia da malha: voos da janela e bases presentes (não chama a Tomorrow.io)."""
-    out = await _schedule(request, x_filename)
+async def flights_preview(request: Request, x_filename: str = Header("malha.xlsx"),
+                          location: str | None = Query(None, description="ID da base (chave de LOCATIONS); sem ela, todas as bases")):
+    """Prévia da malha: voos da janela e bases escolhidas presentes nela (não chama a Tomorrow.io)."""
+    selected = _selected(location)
+    out = _only_bases(await _schedule(request, x_filename), selected)
     n = len(out["flights"])
-    bases = _bases_in(out["flights"])
+    bases = [b for b in _bases_in(out["flights"]) if b in selected]
     return {
-        "bases": [_base_summary(loc, out) for loc in LOCATIONS],
+        "bases": [_base_summary(loc, out) for loc in selected],
         "impact_requests": sum(not cached(b) for b in bases),
         "count": n,
+        "ignored": out["ignored"],               # voos da malha que não passam pelas bases escolhidas
         "window": out["window"],
         "basis": out["basis"],
         "warnings": out["warnings"],
         "flights": [
             {"flight": f["flight"], "dep": f["dep"], "arr": f["arr"], "std": r["fields"]["originalEstimatedDepartureTime"],
              "sta": r["fields"]["originalEstimatedArrivalTime"], "aircraft": f["aircraft"]}
-            for f, r in zip(out["flights"], out["records"])  # todos: o front cruza com a previsão
+            for f, r in zip(out["flights"], out["records"])  # só os voos das bases escolhidas
         ],
     }
 
@@ -166,35 +192,60 @@ def _bases_in(flights: list[dict]) -> list[str]:
     return [loc for loc, b in LOCATIONS.items() if b["icao"] in icaos]
 
 
-async def _impact(request: Request, filename: str) -> dict:
-    """Malha x previsão das bases presentes nela (1 request por base fora do cache)."""
-    out = await _schedule(request, filename)
-    bases = _bases_in(out["flights"])
-    results = await asyncio.gather(*(get_forecast(b) for b in bases))
+async def _runway(legs: list[dict]) -> tuple[dict, dict[str, dict] | None]:
+    """(situação da consulta de NOTAMs, id da perna -> resultado). Falha da API não derruba a análise."""
+    if not notams.enabled():
+        return {"status": "disabled", "message": "Consulta de NOTAMs de pista não configurada.", "errors": {}}, None
+    if not legs:
+        return {"status": "ok", "errors": {}}, {}
+    try:
+        results = await notams.runway_check(legs, notams.MARGIN_MIN)
+    except notams.NotamUnavailable as e:
+        return {"status": "unavailable", "message": str(e), "errors": {}}, None
+    by_id, errors = notams.index(legs, results)
+    return {"status": "ok", "errors": errors}, by_id
+
+
+async def _impact(request: Request, filename: str, location: str | None = None) -> dict:
+    """Malha x previsão das bases escolhidas presentes nela (1 request por base fora do cache) e pistas fechadas."""
+    selected = _selected(location)
+    out = _only_bases(await _schedule(request, filename), selected)
+    bases = [b for b in _bases_in(out["flights"]) if b in selected]
+    legs = notams.legs_at(out["flights"], {LOCATIONS[b]["icao"] for b in selected})
+    results, (runway, notam_legs) = await asyncio.gather(asyncio.gather(*(get_forecast(b) for b in bases)),
+                                                         _runway(legs))
+    forecasts = {data["location"]["icao"]: data["hourly"] for data, _ in results}
+    rules = {b["icao"]: b for b in LOCATIONS.values()}
     return {
         "window": out["window"],
-        "bases": [{"name": LOCATIONS[b]["name"], "icao": LOCATIONS[b]["icao"], "cached": hit, "hourly": data["hourly"]}
+        "bases": [{"name": LOCATIONS[b]["name"], "icao": LOCATIONS[b]["icao"], "runways": LOCATIONS[b]["runways"],
+                   "dry_only": LOCATIONS[b]["dry_only"], "cached": hit, "hourly": data["hourly"]}
                   for b, (data, hit) in zip(bases, results)],
         "requests": sum(not hit for _, hit in results),
         "flights": len(out["flights"]),
-        "impacted": impacted(out["flights"], {data["location"]["icao"]: data["hourly"] for data, _ in results}),
+        "impacted": assess(legs, forecasts, notam_legs, rules),
+        "runway": runway,
     }
 
 
 @app.post("/api/flights/impact")
-async def flights_impact(request: Request, x_filename: str = Header("malha.xlsx")):
-    """Voos com chuva/pista molhada na partida ou chegada nas bases cadastradas (janela D7-D15)."""
-    res = await _impact(request, x_filename)
+async def flights_impact(request: Request, x_filename: str = Header("malha.xlsx"),
+                         location: str | None = Query(None, description="ID da base (chave de LOCATIONS); sem ela, todas as bases")):
+    """Voos com chuva/pista molhada ou pista fechada na partida ou chegada na base escolhida (janela D7-D15)."""
+    res = await _impact(request, x_filename, location)
     res["bases"] = [{k: v for k, v in b.items() if k != "hourly"} for b in res["bases"]]
     return res
 
 
 @app.post("/api/flights/report.pdf")
-async def flights_report(request: Request, x_filename: str = Header("malha.xlsx")):
-    """PDF com os voos afetados e as condições previstas nas bases (usa o cache da previsão)."""
-    res = await _impact(request, x_filename)
+async def flights_report(request: Request, x_filename: str = Header("malha.xlsx"),
+                         location: str | None = Query(None, description="ID da base (chave de LOCATIONS); sem ela, todas as bases")):
+    """PDF com os voos afetados e as condições previstas na base escolhida (usa o cache da previsão)."""
+    res = await _impact(request, x_filename, location)
     name = unquote(x_filename)
-    pdf = build_pdf(impacted=res["impacted"], bases=res["bases"], window=res["window"], filename=name)
+    pdf = build_pdf(impacted=res["impacted"], bases=res["bases"], window=res["window"], filename=name,
+                    runway=res["runway"])
     stamp = res["window"]["from"][:10].replace("-", "")
+    base = f"-{LOCATIONS[location]['icao']}" if location else ""
     return Response(pdf, media_type="application/pdf",
-                    headers={"content-disposition": f'attachment; filename="voos-impactados-{stamp}.pdf"'})
+                    headers={"content-disposition": f'attachment; filename="voos-impactados{base}-{stamp}.pdf"'})

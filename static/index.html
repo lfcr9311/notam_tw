@@ -18,6 +18,7 @@
     --b-rain: #c9defa; --b-rain-fg: #0f4489;
     --b-heavy: #1f5fbf; --b-heavy-fg: #ffffff;
     --b-wet: #fff1d6; --b-wet-fg: #8a5300;
+    --b-closed: #fde2e2; --b-closed-fg: #9b1c1c;
     --chip: #eef1f5; --chip-fg: #334155;
     --shadow: 0 1px 2px rgba(15, 23, 32, .04), 0 4px 16px rgba(15, 23, 32, .04);
   }
@@ -32,6 +33,7 @@
       --b-light: #18263a; --b-light-fg: #9cbde6; --b-rain: #1d3a5f; --b-rain-fg: #c4dcfa;
       --b-heavy: #3987e5; --b-heavy-fg: #0d1117;
       --b-wet: #3a2a0e; --b-wet-fg: #f5c46b;
+      --b-closed: #3b1a1a; --b-closed-fg: #f3a3a3;
       --chip: #222934; --chip-fg: #c8d0db;
       --shadow: none;
     }
@@ -46,6 +48,7 @@
     --b-light: #18263a; --b-light-fg: #9cbde6; --b-rain: #1d3a5f; --b-rain-fg: #c4dcfa;
     --b-heavy: #3987e5; --b-heavy-fg: #0d1117;
     --b-wet: #3a2a0e; --b-wet-fg: #f5c46b;
+      --b-closed: #3b1a1a; --b-closed-fg: #f3a3a3;
     --chip: #222934; --chip-fg: #c8d0db;
     --shadow: none;
   }
@@ -94,6 +97,7 @@
   .seg button { background: none; border: 0; color: var(--text-2); font: inherit; font-weight: 500; font-size: .9rem; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
   .seg button.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 32, .12); }
   .seg-label { color: var(--muted); font-size: .8rem; margin-right: -4px; }
+  .base-pick { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; }
 
   /* envio da malha */
   .drop { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; border: 1.5px dashed var(--line); border-radius: 12px; padding: 26px 16px; background: var(--surface-2); color: var(--text-2); cursor: pointer; transition: border-color .15s, background .15s; }
@@ -164,6 +168,8 @@
   .tag.rain  { background: var(--b-rain);  color: var(--b-rain-fg); }
   .tag.heavy { background: var(--b-heavy); color: var(--b-heavy-fg); }
   .tag.wet   { background: var(--b-wet);   color: var(--b-wet-fg); }
+  .tag.closed { background: var(--b-closed); color: var(--b-closed-fg); }
+  tr.closed td:first-child { box-shadow: inset 3px 0 0 var(--b-closed-fg); }
   .tag.leg   { background: var(--chip);    color: var(--chip-fg); margin-right: 6px; }
 
   details > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; padding: 13px 18px; color: var(--text-2); font-size: .9rem; font-weight: 500; }
@@ -191,7 +197,7 @@
       <div class="logo"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 17H7a5 5 0 1 1 1.6-9.74A6 6 0 0 1 20 10.5 3.5 3.5 0 0 1 17.5 17Z"/><path d="M8 20l-1 2M12 20l-1 2M16 20l-1 2"/></svg></div>
       <div>
         <h1>NOTAM TW</h1>
-        <p>Chuva e pista molhada nas bases · Belém e Salvador</p>
+        <p>Chuva, pista molhada e pista fechada nas bases · Belém e Salvador</p>
       </div>
     </div>
     <nav id="tabs">
@@ -206,7 +212,8 @@
   <div class="panel" id="tab-voos">
     <div class="step"><span>1</span><h2>Malha de voos</h2></div>
     <section class="card pad">
-      <p class="lead">Envie a malha de voos (Market Constraints). Voos de D+7 a D+15 com partida (Dep) ou chegada (Arv) em Belém ou Salvador são conferidos na previsão: chuva ou pista molhada na hora do voo, 1h antes ou 1h depois.</p>
+      <div class="base-pick"><span class="seg-label">Base</span><div class="seg" id="base"></div></div>
+      <p class="lead">Escolha a base e envie a malha de voos (Market Constraints). Voos de D+7 a D+15 com partida (Dep) ou chegada (Arv) na base escolhida são conferidos no horário do voo: pistas abertas por NOTAM e chuva na previsão. A pista que não opera com chuva só conta quando não chove.</p>
       <input type="file" id="malha" class="file-input" accept=".xlsx,.xlsm,.csv">
       <label class="drop" id="drop" for="malha">
         <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M20 16v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3"/></svg>
@@ -217,7 +224,7 @@
         <div class="ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></div>
         <div class="name"><span id="malha-name"></span><small id="malha-size"></small></div>
         <label class="ghost" for="malha">Trocar malha</label>
-        <button class="primary" id="check" hidden>Verificar chuva</button>
+        <button class="primary" id="check" hidden>Verificar chuva e pistas</button>
       </div>
     </section>
 
@@ -294,6 +301,15 @@ const idle = () => $("out").replaceChildren(emptyBox(ICON.cloud, "Escolha a base
 idle();
 fetch("api/locations").then(r => r.json()).then(locs => {
   loc = locs[0]?.id;
+  bases = locs;
+  base = locs[0]?.id;
+  $("base").replaceChildren(...locs.map(l => el("button", {
+    textContent: l.name, className: l.id === base ? "on" : "", onclick: e => {
+      if (l.id === base) return;
+      base = l.id;
+      for (const o of $("base").children) o.classList.toggle("on", o === e.currentTarget);
+      if (malha) loadMalha(malha);  // refaz a prévia só com a base escolhida
+    } })));
   $("location").replaceChildren(...locs.map(l => el("button", {
     textContent: l.name, className: l.id === loc ? "on" : "", onclick: e => {
       loc = l.id; lastHourly = null; idle();
@@ -347,7 +363,10 @@ function table(hourly) {
 }
 
 // ---------- malha x previsão das bases ----------
-const postMalha = (path, file) => fetch(path, {
+// base escolhida na aba Voos impactados: a malha é conferida só nela (previsão e NOTAMs)
+let base = null, bases = [];
+const baseName = () => bases.find(b => b.id === base)?.name || "na base";
+const postMalha = (path, file) => fetch(base ? `${path}?location=${encodeURIComponent(base)}` : path, {
   method: "POST", body: file,
   headers: { "content-type": "application/octet-stream", "x-filename": encodeURIComponent(file.name) },
 });
@@ -391,12 +410,13 @@ async function loadMalha(file) {
         el("div", { className: "leg-row" }, el("div", { className: "lbl" }, el("b", { textContent: "Dep" }), `partida · ${b.dep.length}`), chips(b.dep)),
         el("div", { className: "leg-row" }, el("div", { className: "lbl" }, el("b", { textContent: "Arv" }), `chegada · ${b.arv.length}`), chips(b.arv)))))));
     if (!active.length) kids.push(el("section", { className: "card" },
-      emptyBox(ICON.alert, "Nenhum voo da malha parte (Dep) ou chega (Arv) em Belém ou Salvador.")));
+      emptyBox(ICON.alert, `Nenhum voo da malha parte (Dep) ou chega (Arv) em ${baseName()}.`)));
     show(out, ...kids);
 
     const shown = p.flights.slice(0, 200);
     if (shown.length) show($("flist"), el("details", { className: "card" },
-      el("summary", {}, svg(ICON.chevron), `Ver voos da malha${p.count > shown.length ? ` (primeiros ${shown.length})` : ""}`),
+      el("summary", {}, svg(ICON.chevron), `Ver voos de ${baseName()}${p.count > shown.length ? ` (primeiros ${shown.length})` : ""}`
+        + (p.ignored ? ` · ${plural(p.ignored, "voo")} de outros aeroportos ignorado${p.ignored === 1 ? "" : "s"}` : "")),
       grid(["Voo", "Origem", "Destino", "Partida (UTC)", "Chegada (UTC)", "Aeronave"],
         shown.map(f => el("tr", {}, ...[f.flight, f.dep, f.arr, fmtUtc(f.std), fmtUtc(f.sta), f.aircraft || "—"]
           .map(t => el("td", { textContent: t })))), true)));
@@ -420,7 +440,7 @@ $("check").onclick = async () => {
   } catch (err) {
     show(box, errBox(err.message));
   } finally {
-    btn.disabled = false; btn.textContent = "Verificar chuva";
+    btn.disabled = false; btn.textContent = "Verificar chuva e pistas";
   }
 };
 
@@ -443,41 +463,60 @@ async function downloadPdf(btn) {
   }
 }
 
+const STATUS = {
+  sem_pista: ["closed", "Sem pista"],
+  atencao: ["wet", "Atenção"],
+  verificar: ["light", "Verificar"],
+};
+const rainText = r => !r ? "sem previsão" :
+  `${r.tags.length ? r.tags.map(t => t[1]).join(" + ") : "sem chuva"} · ${num(r.intensity, 1)} mm/h`;
+
 function impactView(r) {
-  const n = r.impacted.length;
-  const per = Object.fromEntries(r.bases.map(b => [b.icao, 0]));
-  for (const x of r.impacted) per[x.airport] = (per[x.airport] || 0) + 1;
+  const rw = r.runway || { status: "disabled", errors: {} };
+  const count = s => r.impacted.filter(x => x.status === s).length;
+  const tile = (k, n, main) => el("div", { className: "tile" + (main ? " main" : "") },
+    el("div", { className: "k", textContent: k }),
+    el("div", { className: "v" }, String(n), el("small", { textContent: n === 1 ? "voo" : "voos" })));
   const tiles = el("div", { className: "tiles" },
-    el("div", { className: "tile main" }, el("div", { className: "k", textContent: "Voos impactados" }),
-      el("div", { className: "v" }, String(n), el("small", { textContent: n === 1 ? "voo" : "voos" }))),
-    ...r.bases.map(b => el("div", { className: "tile" }, el("div", { className: "k", textContent: `${b.name} · ${b.icao}` }),
-      el("div", { className: "v" }, String(per[b.icao] || 0), el("small", { textContent: (per[b.icao] || 0) === 1 ? "voo" : "voos" })))));
+    tile("Sem pista operável", count("sem_pista"), true),
+    tile("Atenção (só a pista que não opera com chuva)", count("atencao")),
+    ...(count("verificar") ? [tile("Verificar (sem dados de NOTAM)", count("verificar"))] : []));
 
   const pdf = el("button", { className: "ghost", onclick: () => downloadPdf(pdf) }, svg(ICON.pdf), el("span", { textContent: "Baixar PDF" }));
+  const rules = r.bases.map(b => `${b.name}: ${(b.dry_only || []).join(", ")} não opera com chuva`).join(" · ");
   const head = el("div", { className: "card-head" },
     el("div", {}, el("h3", { textContent: "Voos afetados" }),
-      el("p", { textContent: r.bases.map(b => b.name).join(" e ") })), pdf);
+      el("p", { textContent: `No horário do voo: chuva × pistas abertas por NOTAM. ${rules}` })), pdf);
+
+  const notes = [];
+  if (rw.status !== "ok") notes.push(el("div", { className: "warn" }, svg(ICON.alert),
+    el("span", { textContent: `${rw.message || "NOTAMs indisponíveis."} Voos com chuva no horário aparecem como Verificar.` })));
+  for (const [icao, msg] of Object.entries(rw.errors || {}))
+    notes.push(el("div", { className: "warn" }, svg(ICON.alert), el("span", { textContent: `${icao}: sem dados de NOTAM (${msg})` })));
 
   let body;
-  if (!n) body = emptyBox(ICON.sun, "Nenhum voo parte ou chega nas bases em horário com chuva ou pista molhada.");
+  if (!r.impacted.length) body = emptyBox(ICON.sun, "Nenhum voo fica sem pista operável no horário.");
   else {
     const rows = [];
     let day = null;
     for (const x of r.impacted) {
       const d = fmtDay(x.time);
-      if (d !== day) { day = d; rows.push(dayRow(d, 6)); }
-      rows.push(el("tr", { className: x.rain_intensity >= 2.6 ? "rain" : "" },
+      if (d !== day) { day = d; rows.push(dayRow(d, 7)); }
+      const [cls, label] = STATUS[x.status];
+      rows.push(el("tr", { className: x.status === "sem_pista" ? "closed" : "" },
+        el("td", {}, el("span", { className: `tag ${cls}`, textContent: label })),
         el("td", { className: "time", textContent: fmtHour(x.time) }),
         el("td", { className: "flt", textContent: x.flight }),
         el("td", { className: "sub" }, el("b", { textContent: x.airport }),
           el("span", { className: "tag leg", textContent: x.leg }), x.leg === "Dep" ? `→ ${x.other}` : `← ${x.other}`),
-        el("td", { className: "tags" }, ...tagList(x.tags)),
-        el("td", { className: "sub", textContent: x.hours.map(fmtHour).join(", ") }),
-        el("td", { textContent: `${num(x.precipitation_probability, 0)} %` })));
+        el("td", { className: "sub", textContent: x.reason }),
+        el("td", { className: "sub", textContent: rainText(x.rain) }),
+        el("td", { className: "sub", textContent: x.notams.map(nt => `${nt.number} · ${nt.description}`).join("\n"),
+          style: "white-space: pre-line" })));
     }
-    body = grid(["Horário", "Voo", "Base · Dep / Arv", "Condições", "Chuva às", "Chance de chuva"], rows);
+    body = grid(["Situação", "Horário", "Voo", "Base · Dep / Arv", "Motivo", "Chuva no horário", "NOTAM"], rows);
   }
-  return [step(3, "Resultado"), tiles, el("section", { className: "card" }, head, body)];
+  return [step(3, "Resultado"), tiles, el("section", { className: "card" }, head, ...notes, body)];
 }
 </script>
 </body>

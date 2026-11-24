@@ -83,3 +83,84 @@ def impacted(flights: list[dict], forecasts: dict[str, list[dict]]) -> list[dict
             })
     out.sort(key=lambda x: (x["time"], x["flight"]))
     return out
+
+
+# ---------- regra de operação: chuva x pistas abertas por NOTAM ----------
+# Cada base tem pistas que operam com qualquer tempo e pistas que NÃO operam com chuva (dry_only, em LOCATIONS
+# no app.py). O que conta é o HORÁRIO do voo (STD na partida, STA na chegada), sem margem:
+#   - chuva = intensidade >= RAIN (2,6 mm/h) na hora da previsão que contém o horário do voo;
+#   - pistas abertas = as que nenhum NOTAM fecha naquele instante (fechamento condicional/PPR conta como fechado).
+# Resultado da perna:
+#   SEM_PISTA  nenhuma pista utilizável (todas fechadas, ou só sobram pistas que não operam com chuva e chove)
+#   ATENCAO    sem chuva, só sobram pistas que não operam com chuva (vira SEM_PISTA se chover)
+#   VERIFICAR  chove no horário, mas não há dados de NOTAM para saber se a pista que opera com chuva está aberta
+# Chuva com as pistas que operam com chuva abertas NÃO é impacto.
+SEM_PISTA, ATENCAO, VERIFICAR = "sem_pista", "atencao", "verificar"
+
+
+def _same_runway(a: str, b: str) -> bool:
+    """'17/35', '17' e '35' são a mesma pista."""
+    return bool({p.strip() for p in a.upper().split("/")} & {p.strip() for p in b.upper().split("/")})
+
+
+def hour_at(hourly: list[dict], when: str) -> dict | None:
+    """Hora da previsão que contém o instante (ISO UTC)."""
+    k = int(_epoch(when) // HOUR)
+    return next((h for h in hourly if int(_epoch(h["time"]) // HOUR) == k), None)
+
+
+def closed_runways(runways: list[str], notam_leg: dict) -> list[str]:
+    """Pistas da base fechadas por NOTAM no horário da perna (resultado do POST /api/runway-check)."""
+    if not notam_leg.get("restricted"):
+        return []
+    out = set()
+    for n in notam_leg.get("notams", []):
+        if n.get("category") == "AERODROME_CLOSED":
+            return list(runways)
+        out |= {r for r in runways if any(_same_runway(r, x) for x in n.get("runways", []))}
+    if notam_leg.get("no_runway"):
+        return list(runways)
+    return [r for r in runways if r in out]
+
+
+def assess(legs: list[dict], forecasts: dict[str, list[dict]], notam_legs: dict[str, dict] | None,
+           rules: dict[str, dict]) -> list[dict]:
+    """legs: notams.legs_at(); forecasts: ICAO -> horas da previsão; notam_legs: id da perna -> resultado da API
+    de NOTAMs (None = API indisponível); rules: ICAO -> {"runways": [...], "dry_only": [...], "name": ...}."""
+    out = []
+    for leg in legs:
+        rule = rules[leg["airport"]]
+        hour = hour_at(forecasts.get(leg["airport"], []), leg["time"])
+        intensity = (hour or {}).get("rain_intensity") or 0
+        rain = intensity >= RAIN
+        notam = (notam_legs or {}).get(leg["id"])
+        all_weather = [r for r in rule["runways"] if r not in rule["dry_only"]]
+        base = {**{k: leg[k] for k in ("flight", "airport", "leg", "other", "time")},
+                "rain": {"intensity": intensity, "probability": (hour or {}).get("precipitation_probability"),
+                         "tags": relevant(conditions(hour))} if hour else None}
+        if notam is None or notam.get("status") != "ok":
+            if rain:
+                out.append({**base, "status": VERIFICAR, "closed_runways": [], "open_runways": [], "notams": [],
+                            "reason": f"Chuva no horário, sem dados de NOTAM: confirme se a {', '.join(all_weather)} "
+                                      "está aberta."})
+            continue
+        closed = closed_runways(rule["runways"], notam)
+        open_ = [r for r in rule["runways"] if r not in closed]
+        usable = [r for r in open_ if not (rain and r in rule["dry_only"])]
+        if not usable:
+            status = SEM_PISTA
+            reason = ("Todas as pistas fechadas por NOTAM." if not open_ else
+                      f"{', '.join(closed)} fechada por NOTAM e chuva no horário: a {', '.join(open_)} não opera "
+                      "com chuva.")
+        elif not rain and closed and all(r in rule["dry_only"] for r in open_):
+            status = ATENCAO
+            reason = (f"{', '.join(closed)} fechada por NOTAM: opera só na {', '.join(open_)}, que não pode ser usada "
+                      "se chover.")
+        else:
+            continue
+        out.append({**base, "status": status, "reason": reason, "closed_runways": closed, "open_runways": open_,
+                    "notams": [{"number": n["number"], "description": n["description"],
+                                "conditional": bool(n.get("closure") and n["closure"]["type"] == "conditional")}
+                               for n in notam.get("notams", [])]})
+    out.sort(key=lambda x: (x["time"], x["flight"]))
+    return out
