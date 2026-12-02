@@ -85,6 +85,20 @@ def impacted(flights: list[dict], forecasts: dict[str, list[dict]]) -> list[dict
     return out
 
 
+def rain_at(legs: list[dict], forecasts: dict[str, list[dict]]) -> list[dict]:
+    """Previsão de chuva de cada perna na hora do voo (STD na partida, STA na chegada), sem margem.
+    legs: notams.legs_at(); forecasts: ICAO -> horas da previsão. rain = None quando a hora está fora da previsão."""
+    out = []
+    for leg in legs:
+        hour = hour_at(forecasts.get(leg["airport"], []), leg["time"])
+        out.append({**{k: leg[k] for k in ("flight", "airport", "leg", "other", "time")},
+                    "rain": {"intensity": hour.get("rain_intensity") or 0,
+                             "probability": hour.get("precipitation_probability"),
+                             "tags": conditions(hour)} if hour else None})
+    out.sort(key=lambda x: (x["time"], x["flight"], x["leg"]))
+    return out
+
+
 # ---------- regra de operação: chuva x pistas abertas por NOTAM ----------
 # Cada base tem pistas que operam com qualquer tempo e pistas que NÃO operam com chuva (dry_only, em LOCATIONS
 # no app.py). O que conta é o HORÁRIO do voo (STD na partida, STA na chegada), sem margem:

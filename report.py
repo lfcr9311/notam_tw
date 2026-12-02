@@ -37,6 +37,12 @@ def _rain(r: dict | None) -> str:
     return f"{_tags(r['tags']) or 'sem chuva'} ({r['intensity']:.1f} mm/h)".replace(".", ",")
 
 
+def _route(x: dict) -> str:
+    """Sempre partida -> chegada: 'SBSV -> SBKP', 'SBCF -> SBSV'."""
+    dep, arr = (x["airport"], x["other"]) if x["leg"] == "Dep" else (x["other"], x["airport"])
+    return f"{dep} -> {arr}"
+
+
 def _pct(v) -> str:
     return "-" if v is None else f"{round(v)} %"
 
@@ -102,9 +108,9 @@ def build_pdf(*, impacted: list[dict], bases: list[dict], window: dict, filename
     for icao, err in sorted((runway or {}).get("errors", {}).items()):
         pdf.multi_cell(0, 5, f"{icao}: sem dados de NOTAM ({err}).", new_x="LMARGIN", new_y="NEXT")
     if impacted:
-        table(["Situação", "Data", "Horário", "Voo", "Base", "Dep / Arv", "Motivo", "Chuva no horário", "NOTAM"],
+        table(["Situação", "Data", "Horário", "Voo", "Base", "Rota", "Motivo", "Chuva no horário", "NOTAM"],
               [[STATUS_PT[x["status"]], _day(x["time"]), _hour(x["time"]), x["flight"], x["airport"],
-                f"{x['leg']} {'->' if x['leg'] == 'Dep' else '<-'} {x['other']}", x["reason"],
+                _route(x), x["reason"],
                 _rain(x["rain"]), ", ".join(n["number"] for n in x["notams"]) or "-"]
                for x in impacted],
               (24, 20, 14, 18, 14, 26, 82, 30, 22),

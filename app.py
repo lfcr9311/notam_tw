@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from extract import FIELDS, extract_forecast, parse_json
 import notams
 from flights import ScheduleError, build_payload
-from impact import assess, conditions
+from impact import assess, conditions, rain_at
 from report import build_pdf
 from sources import fetch_tomorrow_timelines
 
@@ -224,6 +224,7 @@ async def _impact(request: Request, filename: str, location: str | None = None) 
         "requests": sum(not hit for _, hit in results),
         "flights": len(out["flights"]),
         "impacted": assess(legs, forecasts, notam_legs, rules),
+        "legs": rain_at(legs, forecasts),        # previsão de chuva de todos os voos da base, no horário do voo
         "runway": runway,
     }
 

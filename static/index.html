@@ -162,6 +162,7 @@
   td.flt { font-weight: 600; }
   td.sub { color: var(--text-2); }
   td.sub b { color: var(--text); font-weight: 500; margin-right: 6px; }
+  td.route b { margin-right: 0; font-weight: 600; }
   .tag { display: inline-block; white-space: nowrap; padding: 2px 8px; margin: 1px 4px 1px 0; border-radius: 999px; font-size: .75rem; font-weight: 600; }
   .tag.drizzle { background: var(--chip); color: var(--text-2); font-weight: 500; }
   .tag.light { background: var(--b-light); color: var(--b-light-fg); }
@@ -274,6 +275,12 @@ const fmtHour = t => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", 
 const fmtDay = t => new Date(t).toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit" });
 const fmtUtc = t => t.slice(8, 10) + "/" + t.slice(5, 7) + " " + t.slice(11, 16);
 const fmtSize = b => b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`;
+// rota sempre partida → chegada, com a base em negrito: "SBSV → SBKP", "SBCF → SBSV"
+const route = x => {
+  const [dep, arr] = x.leg === "Dep" ? [x.airport, x.other] : [x.other, x.airport];
+  const ap = c => c === x.airport ? el("b", { textContent: c }) : c;
+  return el("td", { className: "sub route" }, ap(dep), " → ", ap(arr));
+};
 const tagList = tags => tags.map(([c, txt]) => el("span", { className: `tag ${c}`, textContent: txt }));
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const dayRow = (d, cols) => el("tr", { className: "day" }, el("td", { colSpan: cols, textContent: d }));
@@ -469,7 +476,47 @@ const STATUS = {
   verificar: ["light", "Verificar"],
 };
 const rainText = r => !r ? "sem previsão" :
-  `${r.tags.length ? r.tags.map(t => t[1]).join(" + ") : "sem chuva"} · ${num(r.intensity, 1)} mm/h`;
+  `${r.tags.length ? r.tags.map(t => t[1]).join(" + ") : "sem chuva"} · ${num(r.intensity, 1)} mm/h · ${num(r.probability, 0)} % de chance`;
+
+// previsão de chuva de cada voo da base, só na hora do voo (sem olhar horas antes ou depois)
+let onlyRain = false;
+function rainView(legs) {
+  const box = el("div");
+  const draw = () => {
+    const list = onlyRain ? legs.filter(x => x.rain && x.rain.tags.length) : legs;
+    if (!list.length) return box.replaceChildren(emptyBox(ICON.sun, onlyRain ? "Nenhum voo com chuva prevista no horário." : "Nenhum voo na base."));
+    const rows = [];
+    let day = null;
+    for (const x of list) {
+      const d = fmtDay(x.time);
+      if (d !== day) { day = d; rows.push(dayRow(d, 6)); }
+      const r = x.rain;
+      rows.push(el("tr", { className: !r ? "margin" : r.intensity >= 2.6 ? "rain" : "" },
+        el("td", { className: "time", textContent: fmtHour(x.time) }),
+        el("td", { className: "flt", textContent: x.flight }),
+        route(x),
+        el("td", { className: "tags" }, ...(!r ? ["sem previsão"] : r.tags.length ? tagList(r.tags) : ["Sem chuva"])),
+        el("td", { textContent: r ? `${num(r.intensity, 1)} mm/h` : "—" }),
+        el("td", { textContent: r ? `${num(r.probability, 0)} %` : "—" })));
+    }
+    box.replaceChildren(grid(["Horário", "Voo", "Rota", "Previsão de chuva", "Intensidade", "Chance de chuva"], rows, true));
+  };
+  const seg = el("div", { className: "seg" });
+  const opt = (label, value) => el("button", { textContent: label, className: onlyRain === value ? "on" : "", onclick: e => {
+    onlyRain = value;
+    for (const o of seg.children) o.classList.toggle("on", o === e.currentTarget);
+    draw();
+  } });
+  seg.append(opt("Todos os voos", false), opt("Só com chuva", true));
+  const withRain = legs.filter(x => x.rain && x.rain.tags.length).length;
+  draw();
+  return el("section", { className: "card" },
+    el("div", { className: "card-head" },
+      el("div", {}, el("h3", { textContent: "Previsão de chuva por voo" }),
+        el("p", { textContent: `Chuva prevista na hora do voo (partida na Dep, chegada na Arv) e a chance de chover. ${plural(withRain, "voo")} com chuva de ${legs.length}.` })),
+      seg),
+    box);
+}
 
 function impactView(r) {
   const rw = r.runway || { status: "disabled", errors: {} };
@@ -507,16 +554,16 @@ function impactView(r) {
         el("td", {}, el("span", { className: `tag ${cls}`, textContent: label })),
         el("td", { className: "time", textContent: fmtHour(x.time) }),
         el("td", { className: "flt", textContent: x.flight }),
-        el("td", { className: "sub" }, el("b", { textContent: x.airport }),
-          el("span", { className: "tag leg", textContent: x.leg }), x.leg === "Dep" ? `→ ${x.other}` : `← ${x.other}`),
+        route(x),
         el("td", { className: "sub", textContent: x.reason }),
         el("td", { className: "sub", textContent: rainText(x.rain) }),
         el("td", { className: "sub", textContent: x.notams.map(nt => `${nt.number} · ${nt.description}`).join("\n"),
           style: "white-space: pre-line" })));
     }
-    body = grid(["Situação", "Horário", "Voo", "Base · Dep / Arv", "Motivo", "Chuva no horário", "NOTAM"], rows);
+    body = grid(["Situação", "Horário", "Voo", "Rota", "Motivo", "Chuva no horário", "NOTAM"], rows);
   }
-  return [step(3, "Resultado"), tiles, el("section", { className: "card" }, head, ...notes, body)];
+  return [step(3, "Resultado"), tiles, el("section", { className: "card" }, head, ...notes, body),
+    ...(r.legs ? [rainView(r.legs)] : [])];
 }
 </script>
 </body>

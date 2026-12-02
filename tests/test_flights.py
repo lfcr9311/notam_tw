@@ -199,6 +199,15 @@ def test_impacto_market_constraints(monkeypatch):
         ("verificar", "AZU4787", "SBBE", "Dep", "SBCF", "2026-12-03T20:40:00Z", 12),
     ]
 
+    # previsão de chuva de todos os voos das bases, só na hora do voo (a chuva das 21h não entra no voo das 20:40)
+    legs = {(x["flight"], x["leg"], x["time"]): x["rain"] for x in j["legs"]}
+    assert legs[("AZU4372", "Arv", "2026-12-02T02:10:00Z")] == {
+        "intensity": 3.5, "probability": 40, "tags": [["rain", "Chuva"], ["wet", "Possibilidade de pista molhada"]]}
+    assert legs[("AZU4787", "Dep", "2026-12-03T20:40:00Z")]["intensity"] == 12
+    assert all(r["probability"] == 40 for r in legs.values() if r is not None)    # None = fora da previsão
+    assert any(r is not None and not r["tags"] for r in legs.values())        # voos sem chuva também aparecem
+    assert j["legs"] == sorted(j["legs"], key=lambda x: (x["time"], x["flight"], x["leg"]))
+
     again = client.post("/api/flights/impact", content=MARKET.encode(), headers={"x-filename": "mc.csv"}).json()
     assert again["requests"] == 0 and len(calls) == 2  # tudo do cache
 
